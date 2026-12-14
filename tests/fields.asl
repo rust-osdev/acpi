@@ -1,5 +1,5 @@
 DefinitionBlock("fields.aml", "DSDT", 1, "RSACPI", "BUFFLD", 1) {
-    OperationRegion(MEM, SystemMemory, 0x40000, 0x1000)
+    OperationRegion(MEM, SystemMemory, 0x10000, 0x1000)
     Field(MEM, WordAcc, NoLock, Preserve) {
         , 7,
         A, 15,
