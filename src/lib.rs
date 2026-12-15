@@ -300,14 +300,21 @@ pub unsafe trait AcpiTable {
 }
 
 /// Provides a stream of an entire AML table, including the header.
-pub trait AmlStream: Clone {
+pub trait AmlStream {
     /// The stream of an entire AML table, including header.
     fn stream(&self) -> &[u8];
 }
 
-impl AmlStream for AmlTable {
+// This empty struct is used to provide a concrete return type for the `Handler::get_table_stream`
+// default implementation.
+struct NullTable {}
+
+impl AmlStream for NullTable {
     fn stream(&self) -> &[u8] {
-        todo!()
+        // This struct can't be constructed outside the crate, and it is only ever used as the
+        // concrete type for an Option::None value (i.e. it is not constructed inside the crate
+        // either)
+        unreachable!()
     }
 }
 
@@ -496,7 +503,7 @@ pub trait Handler: Clone {
         _oem_id: &OemId,
         _oem_table_id: &OemTableId,
     ) -> Option<impl AmlStream> {
-        None::<AmlTable>
+        None::<NullTable>
     }
 }
 
