@@ -9,4 +9,4 @@ publish = false
 acpi = { path = "../..", public = true }
 log = { workspace = true }
 pci_types = { workspace = true, public = true }
-tempfile = "3.26.0"
+tempfile = "3.27.0"
