@@ -434,7 +434,7 @@ pub struct ObjectFlags(u8);
 impl ObjectFlags {
     pub fn new(is_alias: bool) -> ObjectFlags {
         let mut flags = 0;
-        flags.set_bit(0, is_alias);
+        flags.set_bit_to(0, is_alias);
         ObjectFlags(flags)
     }
 
