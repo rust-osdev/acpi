@@ -40,7 +40,7 @@ pub fn run_aml_test_with_result<H: Handler>(asl: &'static str, handler: H) -> Ru
     let logged_handler = LoggingHandler::new(handler);
     let interpreter = new_interpreter(logged_handler);
 
-    run_test_for_string(asl, interpreter, &None)
+    run_test_for_string(asl, interpreter, &None, None)
 }
 
 /// Evaluate an object without arguments and return its unwrapped value.
@@ -72,5 +72,5 @@ pub fn run_opcodes_test_with_result<H: Handler>(opcodes: &[u8], handler: H) -> R
     let logged_handler = LoggingHandler::new(handler);
     let interpreter = new_interpreter(logged_handler);
 
-    run_test_for_opcodes(opcodes, interpreter, &None)
+    run_test_for_opcodes(opcodes, interpreter, &None, None)
 }

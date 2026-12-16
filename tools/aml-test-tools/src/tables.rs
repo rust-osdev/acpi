@@ -1,16 +1,26 @@
 //! A basic interpreter to extract ACPI tables from byte-slices.
 
-use acpi::sdt::SdtHeader;
+use acpi::{AmlStream, sdt::SdtHeader};
 use std::mem::transmute;
 
-const AML_TABLE_HEADER_LENGTH: usize = 36;
+const AML_TABLE_HEADER_LENGTH: usize = size_of::<SdtHeader>();
 
 /// An ACPI table separated into header and content.
 ///
 /// This is not provided in the main crate as it is unnecessary - but it is useful for testing.
+#[derive(Clone, Debug)]
 pub struct TestAcpiTable {
+    /// A parsed copy of the table's header
     header: SdtHeader,
-    content: Vec<u8>,
+
+    /// The raw bytecode for the table, including the header
+    raw: Vec<u8>,
+}
+
+impl AmlStream for TestAcpiTable {
+    fn stream(&self) -> &[u8] {
+        &self.raw
+    }
 }
 
 impl TryFrom<&[u8]> for TestAcpiTable {
@@ -29,17 +39,18 @@ impl TryFrom<&[u8]> for TestAcpiTable {
             return Err("AML table header reported length too short");
         }
 
-        let content = bytes[AML_TABLE_HEADER_LENGTH..header.length as usize].to_vec();
+        let content = bytes[0..header.length as usize].to_vec();
 
-        Ok(Self { header, content })
+        Ok(Self { header, raw: content })
     }
 }
 
 /// Provide accessor functions for the two fields - don't provide write access so that `content`
 /// and `header` can't get out of sync with each other.
 impl TestAcpiTable {
+    /// The contents of the table (i.e. without the header)
     pub fn content(&self) -> &[u8] {
-        &self.content
+        &self.raw[AML_TABLE_HEADER_LENGTH..]
     }
 
     pub fn header(&self) -> &SdtHeader {

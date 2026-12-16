@@ -26,13 +26,14 @@ pub mod resource;
 
 use crate::{
     AcpiError,
+    AmlStream,
     AmlTable,
     Handle,
     Handler,
     PhysicalMapping,
     platform::AcpiPlatform,
     registers::{FixedRegisters, Pm1ControlBit},
-    sdt::{SdtHeader, facs::Facs, fadt::Fadt},
+    sdt::{OemId, OemTableId, SdtHeader, Signature, facs::Facs, fadt::Fadt},
 };
 use alloc::{
     boxed::Box,
@@ -44,8 +45,10 @@ use alloc::{
 };
 use bit_field::BitField;
 use core::{
+    assert_matches,
     mem,
     ptr,
+    ptr::slice_from_raw_parts,
     slice,
     str::FromStr,
     sync::atomic::{AtomicU64, Ordering},
@@ -242,7 +245,7 @@ where
     /// not the header at the start of a table. If you've used [`Interpreter::new_from_platform`],
     /// you'll likely not need to load any tables manually.
     pub fn load_table(&self, stream: &[u8]) -> Result<(), AmlError> {
-        let context = unsafe { MethodContext::new_from_table(stream) };
+        let context = unsafe { MethodContext::new_from_table(stream, None, None, None) };
         self.do_execute_method(context)?;
         Ok(())
     }
@@ -789,7 +792,7 @@ where
                          * To make these consistent, we always remove the block here, making sure
                          * we've finished it as a sanity check.
                          */
-                        assert_eq!(context.current_block.kind, BlockKind::Package);
+                        assert_matches!(context.current_block.kind, BlockKind::Package);
                         assert_eq!(context.peek(), Err(AmlError::RunOutOfStream));
                         context.current_block = context.block_stack.pop().unwrap();
                         context.contribute_arg(Argument::Object(Object::Package(elements).wrap()));
@@ -814,7 +817,7 @@ where
                          * As above, we always remove the block here after the in-flight op has
                          * been retired.
                          */
-                        assert_eq!(context.current_block.kind, BlockKind::VarPackage);
+                        assert_matches!(context.current_block.kind, BlockKind::VarPackage);
                         assert_eq!(context.peek(), Err(AmlError::RunOutOfStream));
                         context.current_block = context.block_stack.pop().unwrap();
                         context.contribute_arg(Argument::Object(Object::Package(elements).wrap()));
@@ -928,11 +931,9 @@ where
                         context.retire_op(op);
                     }
                     Opcode::Load => {
-                        extract_args!(op => [Argument::Namestring(object), Argument::Object(result)]);
-                        // TODO: read the AML from the object and load it
-                        warn!("Ignoring unsupported DefLoad operation (object={}, result = {})", object, result);
+                        extract_args!(op => [Argument::Namestring(ns), Argument::Object(result_target)]);
+                        self.do_load(ns, &mut context, &mut context_stack, result_target.clone())?;
                         context.retire_op(op);
-                        return Err(AmlError::LibUnimplemented);
                     }
                     Opcode::LoadTable => {
                         extract_args!(op => [
@@ -943,13 +944,24 @@ where
                             Argument::Object(parameter_path),
                             Argument::Object(parameter_data),
                         ]);
-                        // TODO: search for the table in the RSDT/XSDT and load the contained AML
-                        warn!(
-                            "Ignoring unsupported DefLoadTable operation (signature = {}, oem_id = {}, oem_table_id = {}, root_path = {}, parameter_path = {}, parameter_data = {})",
-                            signature, oem_id, oem_table_id, root_path, parameter_path, parameter_data
-                        );
+                        let found = self.do_load_table(
+                            signature,
+                            oem_id,
+                            oem_table_id,
+                            root_path,
+                            parameter_path,
+                            parameter_data,
+                            &mut context,
+                            &mut context_stack,
+                        )?;
+
+                        // If the table is found, contribute the `Ones` result at the end - it's
+                        // dealt with by the end-of-stream code for the table.
+                        if !found {
+                            context.contribute_arg(Argument::Object(Object::Integer(0).wrap()));
+                        }
+
                         context.retire_op(op);
-                        return Err(AmlError::LibUnimplemented);
                     }
                     Opcode::Sleep => {
                         extract_args!(op => [Argument::Object(msec)]);
@@ -1032,17 +1044,38 @@ where
                         extract_args!(op => [Argument::Object(object)]);
                         let object = object.clone().unwrap_transparent_reference();
 
-                        if let Some(last) = context_stack.pop() {
-                            context = last;
-                            context.contribute_arg(Argument::Object(object.clone()));
-                            context.retire_op(op);
-                        } else {
-                            /*
-                             * If this is the top-most context, this is a `Return` from the actual
-                             * method.
-                             */
-                            return Ok(object.clone());
-                        }
+                        // This value is true if we're in the middle of a Load or LoadTable
+                        // operation, which matters for the result that gets returned.
+                        match context.block_stack.first() {
+                            Some(Block { kind: BlockKind::Table { result_target, parameter }, .. }) => {
+                                let result_target = result_target.clone();
+                                let parameter = parameter.clone();
+                                if self.leave_table_load(
+                                    &mut context,
+                                    &mut context_stack,
+                                    result_target,
+                                    parameter,
+                                )? {
+                                    return Ok(object.clone());
+                                } else {
+                                    context.retire_op(op);
+                                }
+                            }
+                            _ => {
+                                if let Some(last) = context_stack.pop() {
+                                    context = last;
+
+                                    context.contribute_arg(Argument::Object(object.clone()));
+                                    context.retire_op(op);
+                                } else {
+                                    /*
+                                     * If this is the top-most context, this is a `Return` from the actual
+                                     * method.
+                                     */
+                                    return Ok(object.clone());
+                                }
+                            }
+                        };
                     }
                     Opcode::ObjectType => {
                         extract_args!(op => [Argument::Object(object)]);
@@ -1133,8 +1166,14 @@ where
                      * depends on what type of block it was.
                      */
                     match context.current_block.kind {
-                        BlockKind::Table => {
-                            break Ok(Object::Uninitialized.wrap());
+                        BlockKind::Table { ref result_target, ref parameter } => {
+                            let result_target = result_target.clone();
+                            let parameter = parameter.clone();
+                            if self.leave_table_load(&mut context, &mut context_stack, result_target, parameter)? {
+                                break Ok(Object::Uninitialized.wrap());
+                            } else {
+                                continue;
+                            }
                         }
                         BlockKind::Method { method_scope } => {
                             self.namespace.lock().remove_level(method_scope)?;
@@ -1409,7 +1448,7 @@ where
                     context.start(OpInFlight::new_with(
                         Opcode::Load,
                         vec![Argument::Namestring(name)],
-                        &[ResolveBehaviour::Target],
+                        &[ResolveBehaviour::Placeholder, ResolveBehaviour::Target],
                     ));
                 }
                 Opcode::Stall => context.start(OpInFlight::new(Opcode::Stall, &[ResolveBehaviour::TermArg])),
@@ -2983,6 +3022,152 @@ where
         context.start(OpInFlight::new(Opcode::While, &[ResolveBehaviour::TermArg]));
         Ok(())
     }
+
+    fn do_load(
+        &self,
+        namestring: &AmlName,
+        context: &mut MethodContext,
+        context_stack: &mut Vec<MethodContext>,
+        result_target: WrappedObject,
+    ) -> Result<(), AmlError> {
+        let (_, table) = self.namespace.lock().search(namestring, &context.current_scope)?;
+
+        // Used to extend the lifespan of the objects generated below.
+        // TODO: Could just return a Buffer from the match...?
+        let temp_storage: WrappedObject;
+
+        let stream: &[u8] = match &*table {
+            Object::Buffer(stream) => stream.as_slice(),
+
+            Object::OpRegion(or) => {
+                // TODO: Not currently tested, as `map_physical_region` is not supported in any test
+                // handler.
+                if or.space != RegionSpace::SystemMemory {
+                    return Err(AmlError::InvalidArgType);
+                }
+                let r = unsafe { self.handler.map_physical_region::<u8>(or.base as usize, or.length as usize) };
+
+                let p = unsafe { r.virtual_start() }.as_ptr();
+                let t = slice_from_raw_parts(p, or.length as usize);
+                let slice = unsafe { &*t };
+
+                temp_storage = Object::Buffer(slice.to_vec()).wrap();
+                temp_storage.as_buffer()?
+            }
+            Object::FieldUnit(fu) => {
+                // TODO: Not currently tested - although it would be possible to set up the
+                // `ListedResponseHandler` appropriately.
+                temp_storage = self.do_field_read(fu)?;
+                temp_storage.as_buffer()?
+            }
+            _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Load, typ: table.typ() })?,
+        };
+
+        self.load_table_stream(stream, context, context_stack, Some(result_target), None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn do_load_table(
+        &self,
+        signature: &WrappedObject,
+        oem_id: &WrappedObject,
+        oem_table_id: &WrappedObject,
+        root_path: &WrappedObject,
+        parameter_path: &WrappedObject,
+        parameter_data: &WrappedObject,
+        context: &mut MethodContext,
+        context_stack: &mut Vec<MethodContext>,
+    ) -> Result<bool, AmlError> {
+        let sig: Signature = signature.as_string()?.as_ref().parse().map_err(|_| AmlError::InvalidArgType)?;
+        let oem_id: OemId = oem_id.as_string()?.as_ref().parse().map_err(|_| AmlError::InvalidArgType)?;
+        let oem_table_id: OemTableId =
+            oem_table_id.as_string()?.as_ref().parse().map_err(|_| AmlError::InvalidArgType)?;
+
+        let Some(table) = self.handler.get_table_stream(&sig, &oem_id, &oem_table_id) else {
+            return Ok(false);
+        };
+
+        // TODO: Test with an unspecified root_path: "" should be assumed
+        let ns = self.namespace.lock();
+        let path_string = root_path.clone().unwrap_transparent_reference().as_string()?.to_string();
+
+        let scope = if path_string.is_empty() {
+            None
+        } else {
+            let path_name = AmlName::from_str(path_string.as_str())?;
+            Some(ns.search_for_level(&path_name, &context.current_scope)?)
+        };
+
+        // TODO: Test without parameter
+        let raw_param_path_string = parameter_path.clone().unwrap_transparent_reference().as_string()?.to_string();
+        let param = if raw_param_path_string.is_empty() {
+            None
+        } else {
+            let param_path = AmlName::from_str(raw_param_path_string.as_str())?;
+            let (param_path, _) = ns.search(&param_path, scope.as_ref().unwrap_or(&context.current_scope))?;
+            Some(LoadTableParameter {
+                path: param_path,
+                data: parameter_data.clone().unwrap_transparent_reference(),
+            })
+        };
+        self.load_table_stream(table.stream(), context, context_stack, None, scope, param)?;
+
+        Ok(true)
+    }
+
+    fn load_table_stream(
+        &self,
+        stream: &[u8],
+        context: &mut MethodContext,
+        context_stack: &mut Vec<MethodContext>,
+        result_target: Option<WrappedObject>,
+        scope: Option<AmlName>,
+        param: Option<LoadTableParameter>,
+    ) -> Result<(), AmlError> {
+        // TODO: What are the safety constraints for this function?
+        let new_context = unsafe {
+            MethodContext::new_from_table(&stream[size_of::<SdtHeader>()..], result_target, scope, param)
+        };
+        let old_context = mem::replace(context, new_context);
+        context_stack.push(old_context);
+
+        Ok(())
+    }
+
+    /// Finish parsing the current table
+    ///
+    /// The current table parsing is complete - either because we've executed a Return statement
+    /// from outside a Method context, or because we've reached the end of the stream.
+    ///
+    /// Returns true if this was the outermost context and execution can return to the caller.
+    /// Otherwise, execution should continue.
+    fn leave_table_load(
+        &self,
+        context: &mut MethodContext,
+        context_stack: &mut Vec<MethodContext>,
+        result_target: Option<WrappedObject>,
+        parameter: Option<LoadTableParameter>,
+    ) -> Result<bool, AmlError> {
+        if let Some(param) = parameter {
+            let (_, param_target) = self.namespace.lock().search(&param.path, &AmlName::root())?;
+            self.do_store(
+                Object::Reference { kind: ReferenceKind::Named, inner: param_target }.wrap(),
+                param.data,
+            )?;
+        }
+
+        if let Some(prev_context) = context_stack.pop() {
+            *context = prev_context;
+            context.contribute_arg(Argument::Object(Object::Integer(1).wrap()));
+            if let Some(result_target) = result_target {
+                self.do_store(result_target.clone(), Object::Integer(1).wrap())?;
+            }
+
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
 }
 
 /// A `MethodContext` represents a piece of running AML code - either a real method, or the
@@ -3010,9 +3195,12 @@ impl Block {
     }
 }
 
-#[derive(PartialEq, Debug)]
+#[derive(/*PartialEq,*/ Debug)]
 pub enum BlockKind {
-    Table,
+    Table {
+        result_target: Option<WrappedObject>,
+        parameter: Option<LoadTableParameter>,
+    },
     Method {
         method_scope: AmlName,
     },
@@ -3137,8 +3325,14 @@ impl OpInFlight {
 }
 
 impl MethodContext {
-    unsafe fn new_from_table(stream: &[u8]) -> MethodContext {
-        let block = Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::Table };
+    unsafe fn new_from_table(
+        stream: &[u8],
+        result_target: Option<WrappedObject>,
+        scope: Option<AmlName>,
+        parameter: Option<LoadTableParameter>,
+    ) -> MethodContext {
+        let block =
+            Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::Table { result_target, parameter } };
         MethodContext {
             current_block: block,
             block_stack: Vec::new(),
@@ -3147,7 +3341,7 @@ impl MethodContext {
                 Object::Reference { kind: ReferenceKind::Arg, inner: Object::Uninitialized.wrap() }.wrap()
             }),
             locals: core::array::from_fn(|_| Object::Uninitialized.wrap()),
-            current_scope: AmlName::root(),
+            current_scope: scope.unwrap_or(AmlName::root()),
             _method: None,
         }
     }
@@ -3642,6 +3836,7 @@ pub enum Operation {
     ResetEvent,
     SignalEvent,
     WaitEvent,
+    Load,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -3747,4 +3942,17 @@ impl IntegerSize {
     pub fn from_revision(revision: u8) -> IntegerSize {
         if revision >= 2 { IntegerSize::EightBytes } else { IntegerSize::FourBytes }
     }
+}
+
+/// Parameter data for LoadTable command
+///
+/// Stores `ParameterPathString` and `ParameterData` for the
+/// [`LoadTable` command](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#loadtable-load-definition-block-from-xsdt)
+#[derive(Clone, Debug)]
+pub struct LoadTableParameter {
+    /// ParameterPathString
+    path: AmlName,
+
+    /// ParameterData
+    data: WrappedObject,
 }

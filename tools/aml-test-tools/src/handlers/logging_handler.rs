@@ -1,6 +1,13 @@
 //! A [`Handler`] that logs all calls, then forwards them to an inner handler.
 
-use acpi::{Handle, Handler, RawPhysicalMapping, aml::object::Object};
+use acpi::{
+    AmlStream,
+    Handle,
+    Handler,
+    RawPhysicalMapping,
+    aml::object::Object,
+    sdt::{OemId, OemTableId, Signature},
+};
 use log::info;
 use pci_types::PciAddress;
 
@@ -182,5 +189,15 @@ where
     fn handle_debug(&self, object: &Object) {
         info!("Debug store: {}", object);
         self.next_handler.handle_debug(object);
+    }
+
+    fn get_table_stream(
+        &self,
+        signature: &Signature,
+        oem_id: &OemId,
+        oem_table_id: &OemTableId,
+    ) -> Option<impl AmlStream> {
+        info!("Get table stream: {}, {:?}, {:?}", signature, oem_id, oem_table_id);
+        self.next_handler.get_table_stream(signature, oem_id, oem_table_id)
     }
 }

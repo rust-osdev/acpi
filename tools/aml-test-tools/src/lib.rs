@@ -19,7 +19,7 @@ use acpi::{
     RawPhysicalMapping,
     address::MappedGas,
     aml::{AmlError, Interpreter, namespace::AmlName},
-    sdt::{SdtHeader, Signature, facs::Facs},
+    sdt::{OemId, OemTableId, SdtHeader, Signature, facs::Facs},
 };
 use log::{error, trace};
 use std::{
@@ -307,6 +307,9 @@ where
     Interpreter::new(handler, 2, fake_registers, Some(fake_facs_mapping))
 }
 
+/// Called when a new table is found in the data given to a test.
+pub type TableFoundEventHandler = dyn Fn(&TestAcpiTable) -> ();
+
 /// Test an ASL script given as a string, using [`run_test`].
 ///
 /// Arguments:
@@ -317,6 +320,7 @@ pub fn run_test_for_string<T>(
     asl: &'static str,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
+    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -324,7 +328,7 @@ where
     let script = create_script_file(asl);
     match resolve_and_compile(&script.asl_file.path().to_path_buf(), true) {
         CompilationOutcome::Succeeded(aml_path) | CompilationOutcome::IsAml(aml_path) => {
-            run_test_for_file(&aml_path, interpreter, expected_result)
+            run_test_for_file(&aml_path, interpreter, expected_result, table_found_event_handler)
         }
         _ => RunTestResult::Failed(interpreter, TestFailureReason::CompileFail),
     }
@@ -341,6 +345,7 @@ pub fn run_test_for_file<T>(
     file: &PathBuf,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
+    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -355,7 +360,7 @@ where
         return RunTestResult::Failed(interpreter, TestFailureReason::TablesErr);
     };
 
-    run_test(tables, interpreter, expected_result)
+    run_test(tables, interpreter, expected_result, table_found_event_handler)
 }
 
 /// Test a sequence of opcodes.
@@ -372,6 +377,7 @@ pub fn run_test_for_opcodes<T>(
     opcodes: &[u8],
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
+    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -389,8 +395,8 @@ where
         length: (size_of::<SdtHeader>() + opcodes.len() + method_bytes.len()) as u32,
         revision: 1,
         checksum: 0, // The crate doesn't check checksums, so no need to set it.
-        oem_id: [0; 6],
-        oem_table_id: [0; 8],
+        oem_id: OemId::null(),
+        oem_table_id: OemTableId::null(),
         oem_revision: 1,
         creator_id: [0; 4],
         creator_revision: 1,
@@ -410,7 +416,7 @@ where
         return RunTestResult::Failed(interpreter, TestFailureReason::TablesErr);
     };
 
-    run_test(tables, interpreter, expected_result)
+    run_test(tables, interpreter, expected_result, table_found_event_handler)
 }
 
 /// Internal function to create a temporary script file from an ASL string, plus to calculate the
@@ -445,6 +451,7 @@ pub fn run_test<T>(
     tables: Vec<TestAcpiTable>,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
+    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -457,18 +464,15 @@ where
         if let Some(dsdt) = tables.iter().find(|t| t.header().signature == Signature::DSDT) {
             trace!("Loading table: DSDT");
             interpreter.load_table(dsdt.content())?;
+            table_found_event_handler.as_ref().map(|handler| handler(dsdt));
         }
         let others = tables.iter().filter(|t| t.header().signature != Signature::DSDT);
 
         for t in others {
             let h = t.header();
-            trace!(
-                "Loading table: {:?}/{:?}/{:?}",
-                h.signature,
-                str::from_utf8(&h.oem_id).unwrap_or("Unknown"),
-                str::from_utf8(&h.oem_table_id).unwrap_or("Unknown")
-            );
+            trace!("Loading table: {:?}/{:?}/{:?}", h.signature, h.oem_id, h.oem_table_id);
             interpreter.load_table(t.content())?;
+            table_found_event_handler.as_ref().map(|handler| handler(t));
         }
 
         trace!("All tables loaded");

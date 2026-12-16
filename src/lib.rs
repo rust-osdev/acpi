@@ -66,7 +66,7 @@ pub use pci_types::PciAddress;
 pub use physical_mapping::{PhysicalMapping, RawPhysicalMapping};
 pub use sdt::{fadt::PowerProfile, hpet::HpetInfo, madt::MadtError};
 
-use crate::sdt::{SdtHeader, Signature};
+use crate::sdt::{OemId, OemTableId, SdtHeader, Signature};
 use core::mem;
 use log::warn;
 use rsdp::Rsdp;
@@ -299,6 +299,25 @@ pub unsafe trait AcpiTable {
     }
 }
 
+/// Provides a stream of an entire AML table, including the header.
+pub trait AmlStream {
+    /// The stream of an entire AML table, including header.
+    fn stream(&self) -> &[u8];
+}
+
+// This empty struct is used to provide a concrete return type for the `Handler::get_table_stream`
+// default implementation.
+struct NullTable {}
+
+impl AmlStream for NullTable {
+    fn stream(&self) -> &[u8] {
+        // This struct can't be constructed outside the crate, and it is only ever used as the
+        // concrete type for an Option::None value (i.e. it is not constructed inside the crate
+        // either)
+        unreachable!()
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum AcpiError {
@@ -471,6 +490,21 @@ pub trait Handler: Clone {
             fatal_arg
         );
     }
+
+    /// Return the stream for the requested table, if it exists.
+    ///
+    /// uACPI and ACPICA treat empty `oem_id` and `oem_table_id` as wildcards. As of December 2026
+    /// there don't seem to be any real-world firmwares that rely on this behaviour so this is
+    /// optional.
+    #[cfg(feature = "aml")]
+    fn get_table_stream(
+        &self,
+        _signature: &Signature,
+        _oem_id: &OemId,
+        _oem_table_id: &OemTableId,
+    ) -> Option<impl AmlStream> {
+        None::<NullTable>
+    }
 }
 
 impl<H: Handler> Handler for &H {
@@ -633,6 +667,17 @@ impl<H: Handler> Handler for &H {
     #[cfg(feature = "aml")]
     fn handle_fatal_error(&self, fatal_type: u8, fatal_code: u32, fatal_arg: u64) {
         (**self).handle_fatal_error(fatal_type, fatal_code, fatal_arg)
+    }
+
+    #[inline]
+    #[cfg(feature = "aml")]
+    fn get_table_stream(
+        &self,
+        signature: &Signature,
+        oem_id: &OemId,
+        oem_table_id: &OemTableId,
+    ) -> Option<impl AmlStream> {
+        (**self).get_table_stream(signature, oem_id, oem_table_id)
     }
 }
 
