@@ -7,6 +7,6 @@ publish = false
 
 [dependencies]
 acpi = { path = "../..", public = true }
-log = "0.4"
-pci_types = { version = "0.10.0", public = true }
+log = { workspace = true }
+pci_types = { workspace = true, public = true }
 tempfile = "3.26.0"
