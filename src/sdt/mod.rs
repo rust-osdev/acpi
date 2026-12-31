@@ -292,7 +292,7 @@ impl FromStr for Signature {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct OemId([u8; 6]);
 
@@ -303,6 +303,10 @@ impl OemId {
 
     pub fn is_null(&self) -> bool {
         self.0 == [0; 6]
+    }
+
+    pub fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).unwrap()
     }
 }
 
@@ -322,7 +326,19 @@ impl FromStr for OemId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+impl fmt::Display for OemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl fmt::Debug for OemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\"", self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct OemTableId([u8; 8]);
 
@@ -333,6 +349,10 @@ impl OemTableId {
 
     pub fn is_null(&self) -> bool {
         self.0 == [0; 8]
+    }
+
+    pub fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).unwrap()
     }
 }
 
@@ -349,5 +369,17 @@ impl FromStr for OemTableId {
         s.0[0..bytes.len()].copy_from_slice(bytes);
 
         Ok(s)
+    }
+}
+
+impl fmt::Display for OemTableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl fmt::Debug for OemTableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\"", self.as_str())
     }
 }
