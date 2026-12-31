@@ -244,7 +244,7 @@ where
     /// not the header at the start of a table. If you've used [`Interpreter::new_from_platform`],
     /// you'll likely not need to load any tables manually.
     pub fn load_table(&self, stream: &[u8]) -> Result<(), AmlError> {
-        let context = unsafe { MethodContext::new_from_root_table(stream) };
+        let context = MethodContext::new_from_root_table(stream);
         self.do_execute_method(context)?;
         Ok(())
     }
@@ -2994,13 +2994,9 @@ where
     ) -> Result<(), AmlError> {
         let (_, table) = self.namespace.lock().search(namestring, &context.current_scope)?;
 
-        // Used to extend the lifespan of the objects generated below.
-        // TODO: Could just return a Buffer from the match...?
-        let temp_storage: WrappedObject;
-
-        let stream: &[u8] = match &*table {
-            Object::Buffer(stream) => stream.as_slice(),
-
+        let buffer = match &*table {
+            Object::Buffer(_) => table,
+            Object::FieldUnit(fu) => self.do_field_read(fu)?,
             Object::OpRegion(or) => {
                 if or.space != RegionSpace::SystemMemory {
                     return Err(AmlError::InvalidArgType);
@@ -3011,19 +3007,12 @@ where
                 let t = slice_from_raw_parts(p, or.length as usize);
                 let slice = unsafe { &*t };
 
-                temp_storage = Object::Buffer(slice.to_vec()).wrap();
-                temp_storage.as_buffer()?
-            }
-            Object::FieldUnit(fu) => {
-                // TODO: Not currently tested - although it would be possible to set up the
-                // `ListedResponseHandler` appropriately.
-                temp_storage = self.do_field_read(fu)?;
-                temp_storage.as_buffer()?
+                Object::Buffer(slice.to_vec()).wrap()
             }
             _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Load, typ: table.typ() })?,
         };
 
-        self.load_table_stream(stream, context, context_stack, Some(result_target), None, None)
+        self.load_table_stream(buffer.as_buffer()?, context, context_stack, Some(result_target), None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3047,7 +3036,6 @@ where
             return Ok(false);
         };
 
-        // TODO: Test with an unspecified root_path: "" should be assumed
         let ns = self.namespace.lock();
         let path_string = root_path.clone().unwrap_transparent_reference().as_string()?.to_string();
 
@@ -3058,7 +3046,6 @@ where
             Some(ns.search_for_level(&path_name, &context.current_scope)?)
         };
 
-        // TODO: Test without parameter
         let raw_param_path_string = parameter_path.clone().unwrap_transparent_reference().as_string()?.to_string();
         let param = if raw_param_path_string.is_empty() {
             None
@@ -3085,10 +3072,8 @@ where
         scope: Option<AmlName>,
         param: Option<LoadTableParameter>,
     ) -> Result<(), AmlError> {
-        // TODO: What are the safety constraints for this function?
-        let new_context = unsafe {
-            MethodContext::new_from_extra_table(&stream[size_of::<SdtHeader>()..], result_target, scope, param)
-        };
+        let new_context =
+            MethodContext::new_from_extra_table(&stream[size_of::<SdtHeader>()..], result_target, scope, param);
         let old_context = mem::replace(context, new_context);
         context_stack.push(old_context);
 
@@ -3295,7 +3280,7 @@ impl MethodContext {
     /// Create a context used for tables being loaded from outside AML code
     ///
     /// These will usually be tables loaded by direct calls to [`BaseInterpreter::load_table`]
-    unsafe fn new_from_root_table(stream: &[u8]) -> MethodContext {
+    fn new_from_root_table(stream: &[u8]) -> MethodContext {
         let block = Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::RootTable };
         MethodContext {
             current_block: block,
@@ -3311,7 +3296,7 @@ impl MethodContext {
     /// Create a context used for tables being loaded from AML code
     ///
     /// This is called as a result of `Load` or `LoadTable` operations.
-    unsafe fn new_from_extra_table(
+    fn new_from_extra_table(
         stream: &[u8],
         result_target: Option<WrappedObject>,
         scope: Option<AmlName>,
