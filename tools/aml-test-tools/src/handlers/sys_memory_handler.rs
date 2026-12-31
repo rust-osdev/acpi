@@ -1,9 +1,9 @@
 //! Creates fake mappings and responds to requests to read/write them.
 
 use acpi::{
-    AmlStream,
     Handle,
     Handler,
+    MappedAmlTable,
     RawPhysicalMapping,
     aml::{AmlError, object::Object},
     sdt::{OemId, OemTableId, Signature},
@@ -212,7 +212,7 @@ where
         signature: &Signature,
         oem_id: &OemId,
         oem_table_id: &OemTableId,
-    ) -> Option<impl AmlStream> {
+    ) -> Option<impl MappedAmlTable> {
         self.next_handler.get_table_stream(signature, oem_id, oem_table_id)
     }
 }

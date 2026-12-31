@@ -25,7 +25,7 @@ pub mod resource;
 
 use crate::{
     AcpiError,
-    AmlStream,
+    AcpiTable,
     AmlTable,
     Handle,
     Handler,
@@ -3070,7 +3070,8 @@ where
                 data: parameter_data.clone().unwrap_transparent_reference(),
             })
         };
-        self.load_table_stream(table.stream(), context, context_stack, None, scope, param)?;
+        // Safety: As we often do, assume that the table provides accurate information.
+        self.load_table_stream(unsafe { table.raw() }, context, context_stack, None, scope, param)?;
 
         Ok(true)
     }

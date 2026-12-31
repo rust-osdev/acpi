@@ -1,9 +1,9 @@
 //! A [`Handler`] that logs all calls, then forwards them to an inner handler.
 
 use acpi::{
-    AmlStream,
     Handle,
     Handler,
+    MappedAmlTable,
     RawPhysicalMapping,
     aml::object::Object,
     sdt::{OemId, OemTableId, Signature},
@@ -196,7 +196,7 @@ where
         signature: &Signature,
         oem_id: &OemId,
         oem_table_id: &OemTableId,
-    ) -> Option<impl AmlStream> {
+    ) -> Option<impl MappedAmlTable> {
         info!("Get table stream: {}, {:?}, {:?}", signature, oem_id, oem_table_id);
         self.next_handler.get_table_stream(signature, oem_id, oem_table_id)
     }

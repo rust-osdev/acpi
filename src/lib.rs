@@ -297,13 +297,17 @@ pub unsafe trait AcpiTable {
     fn validate(&self) -> Result<(), AcpiError> {
         unsafe { self.header().validate(Self::SIGNATURE) }
     }
+
+    /// The contents of an entire table, including header.
+    ///
+    /// Safety: See [`SdtHeader::raw_table`].
+    unsafe fn raw(&self) -> &[u8] {
+        unsafe { self.header().raw_table() }
+    }
 }
 
-/// Provides a stream of an entire AML table, including the header.
-pub trait AmlStream {
-    /// The stream of an entire AML table, including header.
-    fn stream(&self) -> &[u8];
-}
+/// Marker trait: this table contains AML after the header.
+pub trait MappedAmlTable: AcpiTable {}
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -489,16 +493,20 @@ pub trait Handler: Clone {
         _signature: &Signature,
         _oem_id: &OemId,
         _oem_table_id: &OemTableId,
-    ) -> Option<impl AmlStream> {
+    ) -> Option<impl MappedAmlTable> {
         // Simply provides a never-used concrete return type for this default implementation.
         struct NullTable {}
 
-        impl AmlStream for NullTable {
-            fn stream(&self) -> &[u8] {
-                // Since this type can't be constructed, this method can never be called.
+        // Safety: NullTable can't be constructed, so can never be used unsafely!
+        unsafe impl AcpiTable for NullTable {
+            const SIGNATURE: Signature = Signature::SSDT;
+
+            fn header(&self) -> &SdtHeader {
                 unreachable!()
             }
         }
+
+        impl MappedAmlTable for NullTable {}
 
         None::<NullTable>
     }
@@ -673,7 +681,7 @@ impl<H: Handler> Handler for &H {
         signature: &Signature,
         oem_id: &OemId,
         oem_table_id: &OemTableId,
-    ) -> Option<impl AmlStream> {
+    ) -> Option<impl MappedAmlTable> {
         (**self).get_table_stream(signature, oem_id, oem_table_id)
     }
 }

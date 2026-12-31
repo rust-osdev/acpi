@@ -3,9 +3,9 @@
 
 use crate::tables::TestAcpiTable;
 use acpi::{
-    AmlStream,
     Handle,
     Handler,
+    MappedAmlTable,
     RawPhysicalMapping,
     aml::object::Object,
     sdt::{OemId, OemTableId, SdtHeader, Signature},
@@ -162,7 +162,7 @@ where
         signature: &Signature,
         oem_id: &OemId,
         oem_table_id: &OemTableId,
-    ) -> Option<impl AmlStream> {
+    ) -> Option<impl MappedAmlTable> {
         self.tables
             .lock()
             .unwrap()

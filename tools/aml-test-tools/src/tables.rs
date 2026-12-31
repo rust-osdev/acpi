@@ -1,6 +1,10 @@
 //! A basic interpreter to extract ACPI tables from byte-slices.
 
-use acpi::{AmlStream, sdt::SdtHeader};
+use acpi::{
+    AcpiTable,
+    MappedAmlTable,
+    sdt::{SdtHeader, Signature},
+};
 use std::mem::transmute;
 
 const AML_TABLE_HEADER_LENGTH: usize = size_of::<SdtHeader>();
@@ -17,11 +21,20 @@ pub struct TestAcpiTable {
     raw: Vec<u8>,
 }
 
-impl AmlStream for TestAcpiTable {
-    fn stream(&self) -> &[u8] {
-        &self.raw
+unsafe impl AcpiTable for TestAcpiTable {
+    // Not strictly true, but good enough for these purposes.
+    const SIGNATURE: Signature = Signature::SSDT;
+
+    fn header(&self) -> &SdtHeader {
+        &self.header
+    }
+
+    unsafe fn raw(&self) -> &[u8] {
+        self.raw.as_slice()
     }
 }
+
+impl MappedAmlTable for TestAcpiTable {}
 
 impl TryFrom<&[u8]> for TestAcpiTable {
     type Error = &'static str;

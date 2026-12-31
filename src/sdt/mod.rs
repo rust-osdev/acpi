@@ -142,8 +142,7 @@ impl SdtHeader {
         }
 
         // Check the checksum
-        let table_bytes =
-            unsafe { core::slice::from_raw_parts((self as *const SdtHeader).cast::<u8>(), self.length as usize) };
+        let table_bytes = unsafe { self.raw_table() };
         let sum = table_bytes.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte));
         if sum != 0 {
             return Err(AcpiError::SdtInvalidChecksum(signature));
@@ -188,6 +187,18 @@ impl SdtHeader {
     #[inline]
     pub fn creator_revision(&self) -> u32 {
         self.creator_revision
+    }
+
+    /// A slice of bytes covering the whole table in memory
+    ///
+    /// Safety: Marked as unsafe because the table *could* provide false information about its own
+    /// length. In that case, this function could allow access
+    ///
+    /// * To invalid memory, or
+    /// * That violates Rust's referencing rules.
+    #[inline]
+    pub unsafe fn raw_table(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts((self as *const SdtHeader).cast::<u8>(), self.length as usize) }
     }
 }
 
