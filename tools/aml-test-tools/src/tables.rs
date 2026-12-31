@@ -13,24 +13,18 @@ const AML_TABLE_HEADER_LENGTH: usize = size_of::<SdtHeader>();
 ///
 /// This is not provided in the main crate as it is unnecessary - but it is useful for testing.
 #[derive(Clone, Debug)]
-pub struct TestAcpiTable {
-    /// A parsed copy of the table's header
-    header: SdtHeader,
-
-    /// The raw bytecode for the table, including the header
-    raw: Vec<u8>,
-}
+pub struct TestAcpiTable(Vec<u8>);
 
 unsafe impl AcpiTable for TestAcpiTable {
     // Not strictly true, but good enough for these purposes.
     const SIGNATURE: Signature = Signature::SSDT;
 
     fn header(&self) -> &SdtHeader {
-        &self.header
+        unsafe { &*(self.raw().as_ptr().cast::<SdtHeader>()) }
     }
 
     unsafe fn raw(&self) -> &[u8] {
-        self.raw.as_slice()
+        self.0.as_slice()
     }
 }
 
@@ -54,7 +48,7 @@ impl TryFrom<&[u8]> for TestAcpiTable {
 
         let content = bytes[0..header.length as usize].to_vec();
 
-        Ok(Self { header, raw: content })
+        Ok(Self(content))
     }
 }
 
@@ -63,11 +57,12 @@ impl TryFrom<&[u8]> for TestAcpiTable {
 impl TestAcpiTable {
     /// The contents of the table (i.e. without the header)
     pub fn content(&self) -> &[u8] {
-        &self.raw[AML_TABLE_HEADER_LENGTH..]
+        &self.0[AML_TABLE_HEADER_LENGTH..]
     }
 
+    // Saves users importing `AcpiTable` if they don't need it.
     pub fn header(&self) -> &SdtHeader {
-        &self.header
+        AcpiTable::header(self)
     }
 }
 
@@ -78,7 +73,7 @@ pub fn bytes_to_tables(bytes: &[u8]) -> Result<Vec<TestAcpiTable>, &'static str>
 
     while offset < bytes.len() {
         let table = TestAcpiTable::try_from(&bytes[offset..])?;
-        offset += table.header.length as usize;
+        offset += table.header().length as usize;
         tables.push(table);
     }
 
