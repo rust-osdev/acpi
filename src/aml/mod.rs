@@ -6,7 +6,6 @@
  *  - Run `_REG` on supported op region handlers
  *  - Count operations performed and time
  *  - Correct DefStore / DefCopyObject behaviour
- *  - Load and LoadTable
  *  - DefDataRegion
  *  - Notify
  *
@@ -245,7 +244,7 @@ where
     /// not the header at the start of a table. If you've used [`Interpreter::new_from_platform`],
     /// you'll likely not need to load any tables manually.
     pub fn load_table(&self, stream: &[u8]) -> Result<(), AmlError> {
-        let context = unsafe { MethodContext::new_from_table(stream, None, None, None) };
+        let context = unsafe { MethodContext::new_from_root_table(stream) };
         self.do_execute_method(context)?;
         Ok(())
     }
@@ -1044,36 +1043,33 @@ where
                         extract_args!(op => [Argument::Object(object)]);
                         let object = object.clone().unwrap_transparent_reference();
 
-                        // This value is true if we're in the middle of a Load or LoadTable
-                        // operation, which matters for the result that gets returned.
-                        match context.block_stack.first() {
-                            Some(Block { kind: BlockKind::Table { result_target, parameter }, .. }) => {
-                                let result_target = result_target.clone();
-                                let parameter = parameter.clone();
-                                if self.leave_table_load(
-                                    &mut context,
-                                    &mut context_stack,
-                                    result_target,
-                                    parameter,
-                                )? {
-                                    return Ok(object.clone());
-                                } else {
-                                    context.retire_op(op);
-                                }
-                            }
-                            _ => {
-                                if let Some(last) = context_stack.pop() {
-                                    context = last;
+                        // The block at the top of the stack determines what values get sent to the
+                        // caller. `BlockKind::ExtraTable` is the unusual case because the value
+                        // given to `Return` is not given to the caller, the result of the table
+                        // load is given instead.
+                        if let Block { kind: BlockKind::ExtraTable { result_target, parameter }, .. } =
+                            context.block_stack.first().unwrap_or(&context.current_block)
+                        {
+                            let result_target = result_target.clone();
+                            let parameter = parameter.clone();
+                            self.leave_extra_table_load(
+                                &mut context,
+                                &mut context_stack,
+                                result_target,
+                                parameter,
+                            )?;
+                            context.retire_op(op);
+                        } else {
+                            if let Some(last) = context_stack.pop() {
+                                context = last;
 
-                                    context.contribute_arg(Argument::Object(object.clone()));
-                                    context.retire_op(op);
-                                } else {
-                                    /*
-                                     * If this is the top-most context, this is a `Return` from the actual
-                                     * method.
-                                     */
-                                    return Ok(object.clone());
-                                }
+                                context.contribute_arg(Argument::Object(object.clone()));
+                                context.retire_op(op);
+                            } else {
+                                // If this is the top-most context, this is a `Return` from a
+                                // direct method call, or from a table loaded by a call to
+                                // `load_table`.
+                                return Ok(object.clone());
                             }
                         };
                     }
@@ -1166,14 +1162,19 @@ where
                      * depends on what type of block it was.
                      */
                     match context.current_block.kind {
-                        BlockKind::Table { ref result_target, ref parameter } => {
+                        BlockKind::RootTable => {
+                            break Ok(Object::Uninitialized.wrap());
+                        }
+                        BlockKind::ExtraTable { ref result_target, ref parameter } => {
                             let result_target = result_target.clone();
                             let parameter = parameter.clone();
-                            if self.leave_table_load(&mut context, &mut context_stack, result_target, parameter)? {
-                                break Ok(Object::Uninitialized.wrap());
-                            } else {
-                                continue;
-                            }
+                            self.leave_extra_table_load(
+                                &mut context,
+                                &mut context_stack,
+                                result_target,
+                                parameter,
+                            )?;
+                            continue;
                         }
                         BlockKind::Method { method_scope } => {
                             self.namespace.lock().remove_level(method_scope)?;
@@ -3001,8 +3002,6 @@ where
             Object::Buffer(stream) => stream.as_slice(),
 
             Object::OpRegion(or) => {
-                // TODO: Not currently tested, as `map_physical_region` is not supported in any test
-                // handler.
                 if or.space != RegionSpace::SystemMemory {
                     return Err(AmlError::InvalidArgType);
                 }
@@ -3087,7 +3086,7 @@ where
     ) -> Result<(), AmlError> {
         // TODO: What are the safety constraints for this function?
         let new_context = unsafe {
-            MethodContext::new_from_table(&stream[size_of::<SdtHeader>()..], result_target, scope, param)
+            MethodContext::new_from_extra_table(&stream[size_of::<SdtHeader>()..], result_target, scope, param)
         };
         let old_context = mem::replace(context, new_context);
         context_stack.push(old_context);
@@ -3095,20 +3094,20 @@ where
         Ok(())
     }
 
-    /// Finish parsing the current table
+    /// Finish parsing the current "extra" table
     ///
-    /// The current table parsing is complete - either because we've executed a Return statement
-    /// from outside a Method context, or because we've reached the end of the stream.
+    /// The table parsing is complete - either because we've executed a Return statement from
+    /// outside a Method context, or because we've reached the end of the stream.
     ///
-    /// Returns true if this was the outermost context and execution can return to the caller.
-    /// Otherwise, execution should continue.
-    fn leave_table_load(
+    /// This must only be called if the we've been executing a `Load` or `LoadTable` operation,
+    /// otherwise incorrect values are provided as arguments to the next operation.
+    fn leave_extra_table_load(
         &self,
         context: &mut MethodContext,
         context_stack: &mut Vec<MethodContext>,
         result_target: Option<WrappedObject>,
         parameter: Option<LoadTableParameter>,
-    ) -> Result<bool, AmlError> {
+    ) -> Result<(), AmlError> {
         if let Some(param) = parameter {
             let (_, param_target) = self.namespace.lock().search(&param.path, &AmlName::root())?;
             self.do_store(
@@ -3117,17 +3116,14 @@ where
             )?;
         }
 
-        if let Some(prev_context) = context_stack.pop() {
-            *context = prev_context;
-            context.contribute_arg(Argument::Object(Object::Integer(1).wrap()));
-            if let Some(result_target) = result_target {
-                self.do_store(result_target.clone(), Object::Integer(1).wrap())?;
-            }
-
-            Ok(false)
-        } else {
-            Ok(true)
+        let prev_context = context_stack.pop().expect("Extra tables cannot be first in the context stack");
+        *context = prev_context;
+        context.contribute_arg(Argument::Object(Object::Integer(1).wrap()));
+        if let Some(result_target) = result_target {
+            self.do_store(result_target.clone(), Object::Integer(1).wrap())?;
         }
+
+        Ok(())
     }
 }
 
@@ -3156,9 +3152,18 @@ impl Block {
     }
 }
 
-#[derive(/*PartialEq,*/ Debug)]
+#[derive(Debug)]
 pub enum BlockKind {
-    Table {
+    /// A table being loaded by a call to [`BaseInterpreter::load_table`]
+    ///
+    /// This table is at the base of the block stack.
+    RootTable,
+
+    /// A table that is being loaded after a `Load` or `LoadTable` call.
+    ///
+    /// This is separate to `RootTable` in order to make it easier to read understand the block
+    /// stack, and to make it clear what result might be given at the end of the table being loaded.
+    ExtraTable {
         result_target: Option<WrappedObject>,
         parameter: Option<LoadTableParameter>,
     },
@@ -3286,14 +3291,33 @@ impl OpInFlight {
 }
 
 impl MethodContext {
-    unsafe fn new_from_table(
+    /// Create a context used for tables being loaded from outside AML code
+    ///
+    /// These will usually be tables loaded by direct calls to [`BaseInterpreter::load_table`]
+    unsafe fn new_from_root_table(stream: &[u8]) -> MethodContext {
+        let block = Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::RootTable };
+        MethodContext {
+            current_block: block,
+            block_stack: Vec::new(),
+            in_flight: Vec::new(),
+            args: core::array::from_fn(|_| Object::Uninitialized.wrap()),
+            locals: core::array::from_fn(|_| Object::Uninitialized.wrap()),
+            current_scope: AmlName::root(),
+            _method: None,
+        }
+    }
+
+    /// Create a context used for tables being loaded from AML code
+    ///
+    /// This is called as a result of `Load` or `LoadTable` operations.
+    unsafe fn new_from_extra_table(
         stream: &[u8],
         result_target: Option<WrappedObject>,
         scope: Option<AmlName>,
         parameter: Option<LoadTableParameter>,
     ) -> MethodContext {
         let block =
-            Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::Table { result_target, parameter } };
+            Block { stream: Vec::from(stream), pc: 0, kind: BlockKind::ExtraTable { result_target, parameter } };
         MethodContext {
             current_block: block,
             block_stack: Vec::new(),

@@ -305,19 +305,6 @@ pub trait AmlStream {
     fn stream(&self) -> &[u8];
 }
 
-// This empty struct is used to provide a concrete return type for the `Handler::get_table_stream`
-// default implementation.
-struct NullTable {}
-
-impl AmlStream for NullTable {
-    fn stream(&self) -> &[u8] {
-        // This struct can't be constructed outside the crate, and it is only ever used as the
-        // concrete type for an Option::None value (i.e. it is not constructed inside the crate
-        // either)
-        unreachable!()
-    }
-}
-
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum AcpiError {
@@ -503,6 +490,16 @@ pub trait Handler: Clone {
         _oem_id: &OemId,
         _oem_table_id: &OemTableId,
     ) -> Option<impl AmlStream> {
+        // Simply provides a never-used concrete return type for this default implementation.
+        struct NullTable {}
+
+        impl AmlStream for NullTable {
+            fn stream(&self) -> &[u8] {
+                // Since this type can't be constructed, this method can never be called.
+                unreachable!()
+            }
+        }
+
         None::<NullTable>
     }
 }
