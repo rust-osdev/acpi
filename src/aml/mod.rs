@@ -931,7 +931,10 @@ where
                     }
                     Opcode::Load => {
                         extract_args!(op => [Argument::Namestring(ns), Argument::Object(result_target)]);
-                        self.do_load(ns, &mut context, &mut context_stack, result_target.clone())?;
+                        if !self.do_load(ns, &mut context, &mut context_stack, result_target.clone())? {
+                            self.do_store(result_target.clone(), Object::Integer(0).wrap())?;
+                            context.contribute_arg(Argument::Object(Object::Integer(0).wrap()));
+                        }
                         context.retire_op(op);
                     }
                     Opcode::LoadTable => {
@@ -2630,7 +2633,7 @@ where
             Buffer(Vec<u8>),
         }
         let mut output = if needs_buffer {
-            Output::Buffer(vec![0; field.bit_length.next_multiple_of(8)])
+            Output::Buffer(vec![0; field.bit_length.div_ceil(8)])
         } else {
             Output::Integer([0; 8])
         };
@@ -2991,7 +2994,7 @@ where
         context: &mut MethodContext,
         context_stack: &mut Vec<MethodContext>,
         result_target: WrappedObject,
-    ) -> Result<(), AmlError> {
+    ) -> Result<bool, AmlError> {
         let (_, table) = self.namespace.lock().search(namestring, &context.current_scope)?;
 
         let buffer = match &*table {
@@ -3001,18 +3004,30 @@ where
                 if or.space != RegionSpace::SystemMemory {
                     return Err(AmlError::InvalidArgType);
                 }
-                let r = unsafe { self.handler.map_physical_region::<u8>(or.base as usize, or.length as usize) };
 
-                let p = unsafe { r.virtual_start() }.as_ptr();
-                let t = slice_from_raw_parts(p, or.length as usize);
-                let slice = unsafe { &*t };
+                let r = unsafe { self.handler.map_physical_region::<u8>(or.base as usize, or.length as usize) };
+                let ptr = unsafe { r.virtual_start() }.as_ptr();
+                let slice = unsafe { &*slice_from_raw_parts(ptr, or.length as usize) };
 
                 Object::Buffer(slice.to_vec()).wrap()
             }
             _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Load, typ: table.typ() })?,
         };
 
-        self.load_table_stream(buffer.as_buffer()?, context, context_stack, Some(result_target), None, None)
+        let raw_buffer = buffer.as_buffer()?;
+        let hdr_len = unsafe { &*raw_buffer.as_ptr().cast::<SdtHeader>() }.length as usize;
+        // Permit too-large buffers - there's a uACPI test that has a buffer that's too big for the
+        // table, and there's no real harm.
+        if hdr_len > raw_buffer.len() {
+            warn!("Load attempted on too-small buffer - {} vs {} bytes", hdr_len, raw_buffer.len());
+            return Ok(false);
+        }
+
+        // Despite allowing the storing buffer to be too large, constrain the actual loaded buffer
+        // to the claimed size - then there's no chance of a badly written firmware loading random
+        // bytes from uninitialised memory.
+        self.load_table_stream(&raw_buffer[..hdr_len], context, context_stack, Some(result_target), None, None)
+            .map(|_| true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3035,6 +3050,14 @@ where
         let Some(table) = self.handler.get_table_stream(&sig, &oem_id, &oem_table_id) else {
             return Ok(false);
         };
+
+        // Reject any tables where the header length and the slice length are different. The OSPM
+        // developer is in control of the tables being loaded here, so it is their responsibility
+        // to decide what to do if firmware provides an invalid table.
+        if table.header().length as usize != unsafe { table.raw().len() } {
+            warn!("Attempted to load wrong-sized table {}/{}/{}", sig, oem_id, oem_table_id);
+            return Ok(false);
+        }
 
         let ns = self.namespace.lock();
         let path_string = root_path.clone().unwrap_transparent_reference().as_string()?.to_string();

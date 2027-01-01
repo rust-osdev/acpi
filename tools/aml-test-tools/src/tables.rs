@@ -52,17 +52,23 @@ impl TryFrom<&[u8]> for TestAcpiTable {
     }
 }
 
-/// Provide accessor functions for the two fields - don't provide write access so that `content`
-/// and `header` can't get out of sync with each other.
 impl TestAcpiTable {
     /// The contents of the table (i.e. without the header)
     pub fn content(&self) -> &[u8] {
         &self.0[AML_TABLE_HEADER_LENGTH..]
     }
 
+    /// The header for the table
     // Saves users importing `AcpiTable` if they don't need it.
     pub fn header(&self) -> &SdtHeader {
         AcpiTable::header(self)
+    }
+
+    /// Allows editing a table in test scenarios.
+    ///
+    /// This may be useful for adding "corruption" to test certain error handling paths.
+    pub fn raw_mut(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
     }
 }
 

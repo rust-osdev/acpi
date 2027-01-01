@@ -300,7 +300,9 @@ pub unsafe trait AcpiTable {
 
     /// The contents of an entire table, including header.
     ///
-    /// Safety: See [`SdtHeader::raw_table`].
+    /// # Safety
+    ///
+    /// See [`SdtHeader::raw_table`].
     unsafe fn raw(&self) -> &[u8] {
         unsafe { self.header().raw_table() }
     }
@@ -487,6 +489,10 @@ pub trait Handler: Clone {
     /// uACPI and ACPICA treat empty `oem_id` and `oem_table_id` as wildcards. As of December 2026
     /// there don't seem to be any real-world firmwares that rely on this behaviour so this is
     /// optional.
+    ///
+    /// If returned, then the table must be valid - i.e. `SdtHeader::validate` must pass. The user
+    /// is responsible for deciding what to do if the firmware attempts to load a table that is
+    /// invalid, before returning a value from this function.
     #[cfg(feature = "aml")]
     fn get_table_stream(
         &self,

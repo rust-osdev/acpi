@@ -8,7 +8,6 @@ use acpi::{
     aml::{AmlError, object::Object},
     sdt::{OemId, OemTableId, Signature},
 };
-use log::warn;
 use pci_types::PciAddress;
 use std::{
     mem::transmute_copy,
@@ -55,7 +54,6 @@ where
     }
 
     fn write<T>(&self, address: usize, data: &T) {
-        warn!("Write {}", address);
         let end = address + size_of::<T>();
         let mut store = self.storage.lock().unwrap();
         assert!(end < self.start + store.len());

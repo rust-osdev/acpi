@@ -191,8 +191,10 @@ impl SdtHeader {
 
     /// A slice of bytes covering the whole table in memory
     ///
-    /// Safety: Marked as unsafe because the table *could* provide false information about its own
-    /// length. In that case, this function could allow access
+    /// # Safety
+    ///
+    /// Marked as unsafe because the table *could* provide false information about its own length.
+    /// In that case, this function could allow access:
     ///
     /// * To invalid memory, or
     /// * That violates Rust's referencing rules.

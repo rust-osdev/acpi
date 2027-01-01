@@ -308,7 +308,7 @@ where
 }
 
 /// Called when a new table is found in the data given to a test.
-pub type TableFoundEventHandler = dyn Fn(&TestAcpiTable) -> ();
+pub type TableFoundEventHandler = dyn Fn(&TestAcpiTable);
 
 /// Test an ASL script given as a string, using [`run_test`].
 ///
@@ -320,7 +320,7 @@ pub fn run_test_for_string<T>(
     asl: &'static str,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
-    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
+    table_found_event_handler: Option<&TableFoundEventHandler>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -345,7 +345,7 @@ pub fn run_test_for_file<T>(
     file: &PathBuf,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
-    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
+    table_found_event_handler: Option<&TableFoundEventHandler>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -377,7 +377,7 @@ pub fn run_test_for_opcodes<T>(
     opcodes: &[u8],
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
-    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
+    table_found_event_handler: Option<&TableFoundEventHandler>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -451,7 +451,7 @@ pub fn run_test<T>(
     tables: Vec<TestAcpiTable>,
     interpreter: Interpreter<T>,
     expected_result: &Option<ExpectedResult>,
-    table_found_event_handler: Option<&Box<TableFoundEventHandler>>,
+    table_found_event_handler: Option<&TableFoundEventHandler>,
 ) -> RunTestResult<T>
 where
     T: Handler,
@@ -464,7 +464,9 @@ where
         if let Some(dsdt) = tables.iter().find(|t| t.header().signature == Signature::DSDT) {
             trace!("Loading table: DSDT");
             interpreter.load_table(dsdt.content())?;
-            table_found_event_handler.as_ref().map(|handler| handler(dsdt));
+            if let Some(handler) = table_found_event_handler.as_ref() {
+                handler(dsdt)
+            }
         }
         let others = tables.iter().filter(|t| t.header().signature != Signature::DSDT);
 
@@ -472,7 +474,9 @@ where
             let h = t.header();
             trace!("Loading table: {:?}/{:?}/{:?}", h.signature, h.oem_id, h.oem_table_id);
             interpreter.load_table(t.content())?;
-            table_found_event_handler.as_ref().map(|handler| handler(t));
+            if let Some(handler) = table_found_event_handler.as_ref() {
+                handler(t)
+            }
         }
 
         trace!("All tables loaded");
