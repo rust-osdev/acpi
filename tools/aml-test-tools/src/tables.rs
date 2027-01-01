@@ -1,17 +1,34 @@
 //! A basic interpreter to extract ACPI tables from byte-slices.
 
-use acpi::sdt::SdtHeader;
+use acpi::{
+    AcpiTable,
+    MappedAmlTable,
+    sdt::{SdtHeader, Signature},
+};
 use std::mem::transmute;
 
-const AML_TABLE_HEADER_LENGTH: usize = 36;
+const AML_TABLE_HEADER_LENGTH: usize = size_of::<SdtHeader>();
 
 /// An ACPI table separated into header and content.
 ///
 /// This is not provided in the main crate as it is unnecessary - but it is useful for testing.
-pub struct TestAcpiTable {
-    header: SdtHeader,
-    content: Vec<u8>,
+#[derive(Clone, Debug)]
+pub struct TestAcpiTable(Vec<u8>);
+
+unsafe impl AcpiTable for TestAcpiTable {
+    // Not strictly true, but good enough for these purposes.
+    const SIGNATURE: Signature = Signature::SSDT;
+
+    fn header(&self) -> &SdtHeader {
+        unsafe { &*(self.raw().as_ptr().cast::<SdtHeader>()) }
+    }
+
+    unsafe fn raw(&self) -> &[u8] {
+        self.0.as_slice()
+    }
 }
+
+impl MappedAmlTable for TestAcpiTable {}
 
 impl TryFrom<&[u8]> for TestAcpiTable {
     type Error = &'static str;
@@ -29,21 +46,29 @@ impl TryFrom<&[u8]> for TestAcpiTable {
             return Err("AML table header reported length too short");
         }
 
-        let content = bytes[AML_TABLE_HEADER_LENGTH..header.length as usize].to_vec();
+        let content = bytes[0..header.length as usize].to_vec();
 
-        Ok(Self { header, content })
+        Ok(Self(content))
     }
 }
 
-/// Provide accessor functions for the two fields - don't provide write access so that `content`
-/// and `header` can't get out of sync with each other.
 impl TestAcpiTable {
+    /// The contents of the table (i.e. without the header)
     pub fn content(&self) -> &[u8] {
-        &self.content
+        &self.0[AML_TABLE_HEADER_LENGTH..]
     }
 
+    /// The header for the table
+    // Saves users importing `AcpiTable` if they don't need it.
     pub fn header(&self) -> &SdtHeader {
-        &self.header
+        AcpiTable::header(self)
+    }
+
+    /// Allows editing a table in test scenarios.
+    ///
+    /// This may be useful for adding "corruption" to test certain error handling paths.
+    pub fn raw_mut(&mut self) -> &mut [u8] {
+        self.0.as_mut_slice()
     }
 }
 
@@ -54,7 +79,7 @@ pub fn bytes_to_tables(bytes: &[u8]) -> Result<Vec<TestAcpiTable>, &'static str>
 
     while offset < bytes.len() {
         let table = TestAcpiTable::try_from(&bytes[offset..])?;
-        offset += table.header.length as usize;
+        offset += table.header().length as usize;
         tables.push(table);
     }
 

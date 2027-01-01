@@ -66,7 +66,7 @@ pub use pci_types::PciAddress;
 pub use physical_mapping::{PhysicalMapping, RawPhysicalMapping};
 pub use sdt::{fadt::PowerProfile, hpet::HpetInfo, madt::MadtError};
 
-use crate::sdt::{SdtHeader, Signature};
+use crate::sdt::{OemId, OemTableId, SdtHeader, Signature};
 use core::mem;
 use log::warn;
 use rsdp::Rsdp;
@@ -297,7 +297,19 @@ pub unsafe trait AcpiTable {
     fn validate(&self) -> Result<(), AcpiError> {
         unsafe { self.header().validate(Self::SIGNATURE) }
     }
+
+    /// The contents of an entire table, including header.
+    ///
+    /// # Safety
+    ///
+    /// See [`SdtHeader::raw_table`].
+    unsafe fn raw(&self) -> &[u8] {
+        unsafe { self.header().raw_table() }
+    }
 }
+
+/// Marker trait: this table contains AML after the header.
+pub trait MappedAmlTable: AcpiTable {}
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -471,6 +483,39 @@ pub trait Handler: Clone {
             fatal_arg
         );
     }
+
+    /// Return the stream for the requested table, if it exists.
+    ///
+    /// uACPI and ACPICA treat empty `oem_id` and `oem_table_id` as wildcards. As of December 2026
+    /// there don't seem to be any real-world firmwares that rely on this behaviour so this is
+    /// optional.
+    ///
+    /// If returned, then the table must be valid - i.e. `SdtHeader::validate` must pass. The user
+    /// is responsible for deciding what to do if the firmware attempts to load a table that is
+    /// invalid, before returning a value from this function.
+    #[cfg(feature = "aml")]
+    fn get_table_stream(
+        &self,
+        _signature: &Signature,
+        _oem_id: &OemId,
+        _oem_table_id: &OemTableId,
+    ) -> Option<impl MappedAmlTable> {
+        // Simply provides a never-used concrete return type for this default implementation.
+        struct NullTable {}
+
+        // Safety: NullTable can't be constructed, so can never be used unsafely!
+        unsafe impl AcpiTable for NullTable {
+            const SIGNATURE: Signature = Signature::SSDT;
+
+            fn header(&self) -> &SdtHeader {
+                unreachable!()
+            }
+        }
+
+        impl MappedAmlTable for NullTable {}
+
+        None::<NullTable>
+    }
 }
 
 impl<H: Handler> Handler for &H {
@@ -633,6 +678,17 @@ impl<H: Handler> Handler for &H {
     #[cfg(feature = "aml")]
     fn handle_fatal_error(&self, fatal_type: u8, fatal_code: u32, fatal_arg: u64) {
         (**self).handle_fatal_error(fatal_type, fatal_code, fatal_arg)
+    }
+
+    #[inline]
+    #[cfg(feature = "aml")]
+    fn get_table_stream(
+        &self,
+        signature: &Signature,
+        oem_id: &OemId,
+        oem_table_id: &OemTableId,
+    ) -> Option<impl MappedAmlTable> {
+        (**self).get_table_stream(signature, oem_id, oem_table_id)
     }
 }
 

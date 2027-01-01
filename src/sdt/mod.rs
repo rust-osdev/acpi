@@ -10,7 +10,7 @@ pub mod spcr;
 pub mod srat;
 
 use crate::AcpiError;
-use core::{fmt, mem::MaybeUninit, str};
+use core::{fmt, mem::MaybeUninit, str, str::FromStr};
 
 /// Represents a field which may or may not be present within an ACPI structure, depending on the version of ACPI
 /// that a system supports. If the field is not present, it is not safe to treat the data as initialised.
@@ -110,8 +110,8 @@ pub struct SdtHeader {
     pub length: u32,
     pub revision: u8,
     pub checksum: u8,
-    pub oem_id: [u8; 6],
-    pub oem_table_id: [u8; 8],
+    pub oem_id: OemId,
+    pub oem_table_id: OemTableId,
     pub oem_revision: u32,
     pub creator_id: [u8; 4],
     pub creator_revision: u32,
@@ -132,18 +132,17 @@ impl SdtHeader {
         }
 
         // Check the OEM id
-        if str::from_utf8(&self.oem_id).is_err() {
+        if str::from_utf8(&self.oem_id.0).is_err() {
             return Err(AcpiError::SdtInvalidOemId(signature));
         }
 
         // Check the OEM table id
-        if str::from_utf8(&self.oem_table_id).is_err() {
+        if str::from_utf8(&self.oem_table_id.0).is_err() {
             return Err(AcpiError::SdtInvalidTableId(signature));
         }
 
         // Check the checksum
-        let table_bytes =
-            unsafe { core::slice::from_raw_parts((self as *const SdtHeader).cast::<u8>(), self.length as usize) };
+        let table_bytes = unsafe { self.raw_table() };
         let sum = table_bytes.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte));
         if sum != 0 {
             return Err(AcpiError::SdtInvalidChecksum(signature));
@@ -167,12 +166,12 @@ impl SdtHeader {
         self.checksum
     }
 
-    pub fn oem_id(&self) -> Result<&str, AcpiError> {
-        str::from_utf8(&self.oem_id).map_err(|_| AcpiError::SdtInvalidOemId(self.signature))
+    pub fn oem_id(&self) -> &OemId {
+        &self.oem_id
     }
 
-    pub fn oem_table_id(&self) -> Result<&str, AcpiError> {
-        str::from_utf8(&self.oem_table_id).map_err(|_| AcpiError::SdtInvalidTableId(self.signature))
+    pub fn oem_table_id(&self) -> &OemTableId {
+        &self.oem_table_id
     }
 
     #[inline]
@@ -188,6 +187,20 @@ impl SdtHeader {
     #[inline]
     pub fn creator_revision(&self) -> u32 {
         self.creator_revision
+    }
+
+    /// A slice of bytes covering the whole table in memory
+    ///
+    /// # Safety
+    ///
+    /// Marked as unsafe because the table *could* provide false information about its own length.
+    /// In that case, this function could allow access:
+    ///
+    /// * To invalid memory, or
+    /// * That violates Rust's referencing rules.
+    #[inline]
+    pub unsafe fn raw_table(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts((self as *const SdtHeader).cast::<u8>(), self.length as usize) }
     }
 }
 
@@ -274,6 +287,111 @@ impl fmt::Display for Signature {
 }
 
 impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\"", self.as_str())
+    }
+}
+
+impl FromStr for Signature {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let bytes = value.as_bytes();
+        if bytes.len() != 4 {
+            return Err(());
+        }
+
+        Ok(Signature(bytes[0..4].try_into().map_err(|_| ())?))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct OemId([u8; 6]);
+
+impl OemId {
+    pub fn null() -> Self {
+        OemId([0; 6])
+    }
+
+    pub fn is_null(&self) -> bool {
+        self.0 == [0; 6]
+    }
+
+    pub fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).unwrap()
+    }
+}
+
+impl FromStr for OemId {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let bytes = value.as_bytes();
+        if bytes.len() > 6 {
+            return Err(());
+        }
+
+        let mut s = Self::null();
+        s.0[0..bytes.len()].copy_from_slice(bytes);
+
+        Ok(s)
+    }
+}
+
+impl fmt::Display for OemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl fmt::Debug for OemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\"", self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct OemTableId([u8; 8]);
+
+impl OemTableId {
+    pub fn null() -> Self {
+        OemTableId([0; 8])
+    }
+
+    pub fn is_null(&self) -> bool {
+        self.0 == [0; 8]
+    }
+
+    pub fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).unwrap()
+    }
+}
+
+impl FromStr for OemTableId {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let bytes = value.as_bytes();
+        if bytes.len() > 8 {
+            return Err(());
+        }
+
+        let mut s = Self::null();
+        s.0[0..bytes.len()].copy_from_slice(bytes);
+
+        Ok(s)
+    }
+}
+
+impl fmt::Display for OemTableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl fmt::Debug for OemTableId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "\"{}\"", self.as_str())
     }
