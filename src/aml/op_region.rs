@@ -13,7 +13,7 @@ pub struct OpRegion {
 }
 
 impl OpRegion {
-    pub(crate) fn new(space: RegionSpace, base: u64, length: u64, parent_device_path: AmlName) -> OpRegion {
+    pub fn new(space: RegionSpace, base: u64, length: u64, parent_device_path: AmlName) -> OpRegion {
         OpRegion { space, base, length, parent_device_path, pci_address: Spinlock::new(None) }
     }
 }
